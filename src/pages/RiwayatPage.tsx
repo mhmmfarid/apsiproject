@@ -1,32 +1,39 @@
-import React, { useEffect, useState } from 'react';
-import { api, RiwayatSummary } from '../api';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Banknote,
+  Printer,
+  Search,
+  ShoppingCart,
+  X,
+} from 'lucide-react';
+import { EmptyStateCard } from '../components/EmptyStateCard';
+import { StatusBadge } from '../components/StatusBadge';
 import { Transaction } from '../types';
-import { formatDateTime, formatRp, toDateInputValue } from '../utils/format';
+import {
+  formatDateTime,
+  formatRp,
+  isWithinDateRange,
+  toDateInputValue,
+} from '../utils/format';
 
 interface RiwayatPageProps {
+  transactions: Transaction[];
   onViewReceipt: (tx: Transaction) => void;
 }
 
-type PresetPeriod = 'hari_ini' | '7_hari' | 'bulan_ini' | 'semua' | 'kustom';
+type PresetPeriod = 'semua' | 'hari_ini' | '7_hari' | '30_hari' | 'kustom';
 
-const EMPTY_SUMMARY: RiwayatSummary = {
-  count: 0,
-  totalIncome: 0,
-  totalCashReceived: 0,
-  totalChange: 0,
-};
-
-const errorMessage = (error: unknown) =>
-  error instanceof Error && error.message ? error.message : 'Gagal memuat data riwayat.';
-
-export const RiwayatPage: React.FC<RiwayatPageProps> = ({ onViewReceipt }) => {
+export const RiwayatPage: React.FC<RiwayatPageProps> = ({
+  transactions,
+  onViewReceipt,
+}) => {
   const todayStr = toDateInputValue(new Date());
+  const [search, setSearch] = useState('');
   const [preset, setPreset] = useState<PresetPeriod>('semua');
   const [startDate, setStartDate] = useState(todayStr);
   const [endDate, setEndDate] = useState(todayStr);
   const [selectedTx, setSelectedTx] = useState<Transaction | null>(null);
-  const [receiptPending, setReceiptPending] = useState(false);
-  const [receiptError, setReceiptError] = useState<string | null>(null);
 
   const selectPreset = (next: PresetPeriod) => {
     setPreset(next);
@@ -41,100 +48,94 @@ export const RiwayatPage: React.FC<RiwayatPageProps> = ({ onViewReceipt }) => {
       d.setDate(d.getDate() - 6);
       setStartDate(toDateInputValue(d));
       setEndDate(end);
-    } else if (next === 'bulan_ini') {
-      const d = new Date(now.getFullYear(), now.getMonth(), 1);
+    } else if (next === '30_hari') {
+      const d = new Date(now);
+      d.setDate(d.getDate() - 29);
       setStartDate(toDateInputValue(d));
       setEndDate(end);
     }
   };
 
-  // FR-05.5: Tolak periode tidak valid
+  // FR-05.5
   const isInvalidRange =
     preset !== 'semua' && Boolean(startDate && endDate && endDate < startDate);
 
-  // FR-05.1 - FR-05.5: filter dan agregasi uang masuk dilakukan backend.
-  const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [summary, setSummary] = useState<RiwayatSummary>(EMPTY_SUMMARY);
-  const [riwayatError, setRiwayatError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  // FR-05.2: Hanya membaca Transaksi Final di D2
+  const filteredTransactions = useMemo(() => {
+    if (isInvalidRange) return [];
+    const q = search.trim().toLowerCase();
+    return transactions.filter((tx) => {
+      if (preset !== 'semua' && !isWithinDateRange(tx.createdAt, startDate, endDate)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        tx.code.toLowerCase().includes(q) ||
+        tx.items.some((item) => item.name.toLowerCase().includes(q))
+      );
+    });
+  }, [transactions, preset, startDate, endDate, isInvalidRange, search]);
 
-  useEffect(() => {
-    if (isInvalidRange) {
-      setTransactions([]);
-      setSummary(EMPTY_SUMMARY);
-      setRiwayatError(null);
-      return;
-    }
-    const params = preset === 'semua' ? {} : { startDate, endDate };
-    let active = true;
-    setRiwayatError(null);
-    api.riwayat(params)
-      .then((result) => {
-        if (!active) return;
-        setTransactions(result.transactions);
-        setSummary(result.summary);
-        setRiwayatError(null);
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setTransactions([]);
-        setSummary(EMPTY_SUMMARY);
-        setRiwayatError(errorMessage(error));
-      });
-    return () => { active = false; };
-  }, [preset, startDate, endDate, isInvalidRange, reloadKey]);
-
-  const retry = () => setReloadKey((key) => key + 1);
-
-  const openDetail = (tx: Transaction) => {
-    setReceiptError(null);
-    setReceiptPending(false);
-    setSelectedTx(tx);
-  };
-
-  // Struk diambil ulang dari backend agar tidak memakai objek lama dari daftar.
-  const openReceipt = async (tx: Transaction) => {
-    setReceiptPending(true);
-    setReceiptError(null);
-    let fresh: Transaction;
-    try {
-      fresh = await api.struk(tx.id);
-    } catch (error) {
-      setReceiptError(errorMessage(error));
-      setReceiptPending(false);
-      return;
-    }
-    setReceiptPending(false);
-    setSelectedTx(null);
-    onViewReceipt(fresh);
-  };
-
-  const periods = [
-    { id: 'hari_ini' as const, label: 'Hari ini' },
-    { id: '7_hari' as const, label: '7 hari' },
-    { id: 'bulan_ini' as const, label: 'Bulan ini' },
-    { id: 'semua' as const, label: 'Semua waktu' },
-    { id: 'kustom' as const, label: 'Pilih tanggal' },
-  ];
+  const summary = useMemo(() => {
+    const totalUangMasuk = filteredTransactions.reduce((sum, tx) => sum + tx.total, 0);
+    const totalCashReceived = filteredTransactions.reduce((sum, tx) => sum + tx.amountPaid, 0);
+    const totalChange = filteredTransactions.reduce((sum, tx) => sum + tx.change, 0);
+    return {
+      count: filteredTransactions.length,
+      totalUangMasuk,
+      totalCashReceived,
+      totalChange,
+    };
+  }, [filteredTransactions]);
 
   return (
     <div className="space-y-5">
-      <header className="rule-b pb-4">
-        <h1 className="text-2xl font-semibold text-arang">Riwayat transaksi</h1>
-        <p className="meta mt-1">
-          Pilih transaksi untuk melihat rincian dan membuka struk cetak.
+      <div>
+        <h1 className="text-xl sm:text-2xl font-extrabold text-arang tracking-tight">
+          Riwayat Transaksi &amp; Uang Masuk
+        </h1>
+        <p className="text-xs sm:text-sm text-abu">
+          Ketuk transaksi untuk melihat rincian lengkap dan mencetak struk.
         </p>
-      </header>
+      </div>
 
-      <section aria-label="Periode riwayat" className="space-y-3 rule-b pb-4">
-        <div className="tabbar" role="group" aria-label="Pilih periode riwayat">
-          {periods.map((item) => (
+      {/* Search Bar (matching bottom-left screen in reference) */}
+      <div className="relative">
+        <Search
+          className="w-5 h-5 text-abu-halus absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
+          strokeWidth={2}
+        />
+        <input
+          type="search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Cari nomor transaksi atau nama produk..."
+          aria-label="Cari transaksi"
+          className="w-full min-h-[48px] pl-12 pr-4 rounded-2xl bg-kartu border border-kertas-border text-sm sm:text-base text-arang placeholder:text-abu-halus focus:outline-none focus:border-cabai focus:ring-2 focus:ring-cabai/15 shadow-xs"
+        />
+      </div>
+
+      {/* Period Filter Pills */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'semua', label: 'Semua' },
+              { id: 'hari_ini', label: 'Hari Ini' },
+              { id: '7_hari', label: '7 Hari' },
+              { id: '30_hari', label: '30 Hari' },
+              { id: 'kustom', label: 'Pilih Tanggal' },
+            ] as const
+          ).map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => selectPreset(item.id)}
-              aria-pressed={preset === item.id}
-              className={`tab ${preset === item.id ? 'is-active' : 'text-abu'}`}
+              className={`min-h-[36px] px-4 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                preset === item.id
+                  ? 'bg-cabai text-white shadow-xs'
+                  : 'bg-kartu border border-kertas-border text-abu hover:text-arang'
+              }`}
             >
               {item.label}
             </button>
@@ -142,10 +143,13 @@ export const RiwayatPage: React.FC<RiwayatPageProps> = ({ onViewReceipt }) => {
         </div>
 
         {preset !== 'semua' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="bg-kartu border border-kertas-border rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 shadow-xs">
             <div>
-              <label htmlFor="riwayat-start-date" className="block text-xs font-semibold text-abu mb-1">
-                Tanggal awal
+              <label
+                htmlFor="riwayat-start-date"
+                className="block text-xs font-bold text-abu mb-1"
+              >
+                Tanggal Awal
               </label>
               <input
                 id="riwayat-start-date"
@@ -155,12 +159,15 @@ export const RiwayatPage: React.FC<RiwayatPageProps> = ({ onViewReceipt }) => {
                   setPreset('kustom');
                   setStartDate(e.target.value);
                 }}
-                className="field min-h-[42px] px-3 text-sm"
+                className="w-full min-h-[42px] px-3.5 rounded-xl bg-kertas border border-kertas-border text-sm font-semibold text-arang focus:outline-none focus:border-cabai"
               />
             </div>
             <div>
-              <label htmlFor="riwayat-end-date" className="block text-xs font-semibold text-abu mb-1">
-                Tanggal akhir
+              <label
+                htmlFor="riwayat-end-date"
+                className="block text-xs font-bold text-abu mb-1"
+              >
+                Tanggal Akhir
               </label>
               <input
                 id="riwayat-end-date"
@@ -170,86 +177,107 @@ export const RiwayatPage: React.FC<RiwayatPageProps> = ({ onViewReceipt }) => {
                   setPreset('kustom');
                   setEndDate(e.target.value);
                 }}
-                className="field min-h-[42px] px-3 text-sm"
+                className={`w-full min-h-[42px] px-3.5 rounded-xl bg-kertas border text-sm font-semibold text-arang focus:outline-none ${
+                  isInvalidRange
+                    ? 'border-cabai'
+                    : 'border-kertas-border focus:border-cabai'
+                }`}
               />
             </div>
           </div>
         )}
 
         {isInvalidRange && (
-          <p role="alert" className="text-sm text-cabai">
-            Periode tidak valid: tanggal akhir tidak boleh sebelum tanggal awal.
-          </p>
+          <div
+            role="alert"
+            className="rounded-xl bg-cabai-soft text-cabai px-4 py-3 text-sm font-semibold flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>
+              Periode tidak valid: tanggal akhir tidak boleh sebelum tanggal awal.
+            </span>
+          </div>
         )}
       </section>
 
-      {riwayatError && (
-        <p role="alert" className="text-sm text-cabai">
-          {riwayatError}{' '}
-          <button type="button" onClick={retry} className="link-action">
-            Coba lagi
-          </button>
-        </p>
-      )}
-
-      <section aria-label="Total uang masuk periode ini" className="rule-b pb-5">
-        <strong className="figure block text-daun">{formatRp(summary.totalIncome)}</strong>
-        <p className="text-xs text-abu mt-3 tabular-nums">
-          {summary.count} transaksi final · diterima {formatRp(summary.totalCashReceived)} ·
-          kembalian {formatRp(summary.totalChange)}
-        </p>
-      </section>
-
-      {!isInvalidRange && !riwayatError && transactions.length === 0 ? (
-        <div className="rule-dashed py-10 text-center">
-          <p className="font-semibold text-arang">Belum ada transaksi pada periode ini.</p>
-          <p className="text-xs text-abu mt-1">Hanya transaksi final tunai yang tercatat.</p>
+      {/* Highlight Total Uang Masuk */}
+      <div className="bg-daun-soft border border-daun/20 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-daun">
+            <Banknote className="w-4 h-4" strokeWidth={2} />
+            Total Uang Masuk
+          </span>
+          <p className="text-2xl sm:text-3xl font-extrabold text-daun tabular-nums">
+            {formatRp(summary.totalUangMasuk)}
+          </p>
         </div>
+        <div className="text-xs text-daun font-semibold space-y-0.5 sm:text-right">
+          <p>{summary.count} transaksi final (tunai)</p>
+          <p className="tabular-nums">
+            Diterima {formatRp(summary.totalCashReceived)} · Kembalian{' '}
+            {formatRp(summary.totalChange)}
+          </p>
+        </div>
+      </div>
+
+      {/* Transaction List matching bottom-left screen */}
+      {!isInvalidRange && filteredTransactions.length === 0 ? (
+        <EmptyStateCard
+          variant="data"
+          title="Tidak ada data"
+          description="Data transaksi yang Anda cari belum tersedia."
+          actionLabel="Kembali"
+          onAction={() => {
+            setSearch('');
+            selectPreset('semua');
+          }}
+        />
       ) : (
-        !isInvalidRange &&
-        !riwayatError && (
-          <section aria-label="Daftar transaksi">
-            <h2 className="section-title mb-2">Transaksi</h2>
-            <div className="ledger">
-              {transactions.map((tx) => {
-                const itemCount = tx.items.reduce((sum, item) => sum + item.qty, 0);
-                return (
-                  <button
-                    key={tx.id}
-                    type="button"
-                    onClick={() => openDetail(tx)}
-                    className="ledger-row flex-wrap sm:flex-nowrap"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                        <span className="amount font-semibold text-arang">{tx.code}</span>
-                        <span className="text-xs text-abu tabular-nums">{formatDateTime(tx.createdAt)}</span>
-                        <span className="status status-ok">Lunas</span>
-                      </div>
-                      <p className="text-xs text-abu truncate">
-                        {itemCount} barang · {tx.items.map((i) => `${i.name} × ${i.qty}`).join(', ')}
-                      </p>
-                    </div>
-                    <div className="w-full sm:w-auto flex items-baseline justify-between sm:justify-end gap-5 sm:pl-6">
-                      <span className="amount text-base font-semibold text-arang">
-                        {formatRp(tx.total)}
+        !isInvalidRange && (
+          <div className="space-y-2.5">
+            {filteredTransactions.map((tx) => (
+              <button
+                key={tx.id}
+                type="button"
+                onClick={() => setSelectedTx(tx)}
+                className="w-full bg-kartu border border-kertas-border hover:border-cabai/45 rounded-2xl p-4 sm:px-5 text-left flex items-center justify-between gap-3 shadow-xs transition-all cursor-pointer"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span className="w-10 h-10 rounded-full bg-cabai-soft text-cabai inline-flex items-center justify-center shrink-0">
+                    <ShoppingCart className="w-4 h-4" strokeWidth={2.25} />
+                  </span>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm sm:text-base font-extrabold text-arang tabular-nums">
+                        #{tx.code}
                       </span>
-                      <span className="amount text-xs text-daun shrink-0">
-                        Kembali {formatRp(tx.change)}
-                      </span>
+                      <StatusBadge status="berhasil" />
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+                    <p className="text-xs text-abu truncate">
+                      {formatDateTime(tx.createdAt)} ·{' '}
+                      {tx.items.map((i) => `${i.name} × ${i.qty}`).join(', ')}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <span className="text-base sm:text-lg font-extrabold text-arang tabular-nums block">
+                    {formatRp(tx.total)}
+                  </span>
+                  <span className="text-[11px] font-semibold text-daun tabular-nums">
+                    Kembali {formatRp(tx.change)}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
         )
       )}
 
       {/* Modal Rincian Transaksi (FR-05.3) */}
       {selectedTx && (
         <div
-          className="sheet-backdrop"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-arang/50 backdrop-blur-[1px]"
           role="presentation"
           onClick={() => setSelectedTx(null)}
         >
@@ -258,81 +286,89 @@ export const RiwayatPage: React.FC<RiwayatPageProps> = ({ onViewReceipt }) => {
             aria-modal="true"
             aria-labelledby="detail-tx-title"
             onClick={(e) => e.stopPropagation()}
-            className="sheet sheet-enter p-5 space-y-4"
+            className="w-full max-w-lg bg-kartu border border-kertas-border rounded-2xl p-6 shadow-xl space-y-5"
           >
-            <div className="flex items-start justify-between gap-3 rule-b pb-3">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 id="detail-tx-title" className="text-lg font-semibold text-arang">
-                  Rincian {selectedTx.code}
-                </h2>
+                <div className="flex items-center gap-2.5">
+                  <h2 id="detail-tx-title" className="text-xl font-extrabold text-arang">
+                    Rincian #{selectedTx.code}
+                  </h2>
+                  <StatusBadge status="berhasil" />
+                </div>
                 <p className="text-xs text-abu mt-1">
-                  {formatDateTime(selectedTx.createdAt)} · Pembayaran tunai
+                  {formatDateTime(selectedTx.createdAt)} · Pembayaran Tunai
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSelectedTx(null)}
-                className="link-action shrink-0"
+                aria-label="Tutup rincian"
+                className="p-1.5 rounded-lg text-abu hover:bg-kertas-hangat cursor-pointer"
               >
-                Tutup
+                <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="ledger">
+            <div className="rounded-xl bg-kertas border border-kertas-border p-4 space-y-3">
               {selectedTx.items.map((item) => (
                 <div
-                  className="ledger-row"
                   key={`${item.productId}-${item.name}`}
+                  className="flex items-baseline justify-between gap-3 text-sm"
                 >
-                  <div className="min-w-0 flex-1">
-                    <span className="block font-semibold text-arang truncate">{item.name}</span>
+                  <div className="min-w-0">
+                    <span className="font-bold text-arang block truncate">{item.name}</span>
                     <span className="text-xs text-abu tabular-nums">
                       {item.qty} × {formatRp(item.unitPrice)}
                     </span>
                   </div>
-                  <span className="amount text-sm font-semibold shrink-0">
+                  <span className="font-bold text-arang tabular-nums shrink-0">
                     {formatRp(item.subtotal)}
                   </span>
                 </div>
               ))}
+
+              <div className="border-t border-dashed border-kertas-border pt-3 space-y-1.5">
+                <div className="flex justify-between items-baseline">
+                  <span className="font-bold text-arang">Total</span>
+                  <span className="text-2xl font-extrabold text-arang tabular-nums">
+                    {formatRp(selectedTx.total)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-sm text-abu">
+                  <span>Uang diterima</span>
+                  <span className="font-bold text-arang tabular-nums">
+                    {formatRp(selectedTx.amountPaid)}
+                  </span>
+                </div>
+                <div className="mt-2 rounded-xl bg-daun-soft text-daun px-3.5 py-2.5 flex justify-between items-baseline">
+                  <span className="text-sm font-bold">Kembalian</span>
+                  <span className="text-lg font-extrabold tabular-nums">
+                    {formatRp(selectedTx.change)}
+                  </span>
+                </div>
+              </div>
             </div>
 
-            <div className="rule-dashed pt-4 space-y-2">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="font-semibold text-arang">Total</span>
-                <span className="figure-sm">{formatRp(selectedTx.total)}</span>
-              </div>
-              <div className="flex items-baseline justify-between gap-3 text-xs text-abu">
-                <span>Uang diterima</span>
-                <span className="amount">{formatRp(selectedTx.amountPaid)}</span>
-              </div>
-              <div className="flex items-baseline justify-between gap-3 text-daun">
-                <span className="text-sm font-semibold">Kembalian</span>
-                <span className="figure-sm">{formatRp(selectedTx.change)}</span>
-              </div>
-            </div>
-
-            {receiptError && (
-              <p role="alert" className="text-sm text-cabai">
-                {receiptError}
-              </p>
-            )}
-
-            <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <div className="flex items-center justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setSelectedTx(null)}
-                className="btn btn-quiet"
+                className="min-h-[44px] px-4 rounded-xl bg-kertas-hangat text-arang font-bold text-sm cursor-pointer"
               >
                 Tutup
               </button>
               <button
                 type="button"
-                disabled={receiptPending}
-                onClick={() => void openReceipt(selectedTx)}
-                className="btn btn-solid press"
+                onClick={() => {
+                  const tx = selectedTx;
+                  setSelectedTx(null);
+                  onViewReceipt(tx);
+                }}
+                className="min-h-[44px] px-4 rounded-xl bg-cabai hover:bg-cabai-dark text-white font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
               >
-                {receiptPending ? 'Memuat struk…' : 'Buka struk cetak'}
+                <Printer className="w-4 h-4" strokeWidth={2} />
+                Buka Struk Cetak
               </button>
             </div>
           </div>

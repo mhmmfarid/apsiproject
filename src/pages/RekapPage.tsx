@@ -1,17 +1,38 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { api, RecapRow } from '../api';
-import { formatRp, toDateInputValue } from '../utils/format';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Calendar,
+  Download,
+  Package,
+  ShoppingCart,
+  TrendingUp,
+} from 'lucide-react';
+import { EmptyStateCard } from '../components/EmptyStateCard';
+import { SalesChart } from '../components/SalesChart';
+import { Product, Transaction } from '../types';
+import {
+  formatRp,
+  isWithinDateRange,
+  toDateInputValue,
+} from '../utils/format';
+
+interface RekapPageProps {
+  products: Product[];
+  transactions: Transaction[];
+}
 
 type PresetPeriod = 'hari_ini' | '7_hari' | 'bulan_ini' | 'semua' | 'kustom';
 
-const errorMessage = (error: unknown) =>
-  error instanceof Error && error.message ? error.message : 'Gagal memuat data rekap.';
-
-export const RekapPage: React.FC = () => {
+export const RekapPage: React.FC<RekapPageProps> = ({ products, transactions }) => {
   const todayStr = toDateInputValue(new Date());
   const [preset, setPreset] = useState<PresetPeriod>('semua');
   const [startDate, setStartDate] = useState(todayStr);
   const [endDate, setEndDate] = useState(todayStr);
+
+  const productById = useMemo(
+    () => new Map(products.map((p) => [p.id, p])),
+    [products]
+  );
 
   const selectPreset = (next: PresetPeriod) => {
     setPreset(next);
@@ -33,37 +54,54 @@ export const RekapPage: React.FC = () => {
     }
   };
 
-  // FR-04.5: Tolak periode tidak valid (tanggal akhir sebelum tanggal awal)
+  // FR-04.5: Tolak periode tidak valid
   const isInvalidRange =
     preset !== 'semua' && Boolean(startDate && endDate && endDate < startDate);
 
-  // FR-04.2 - FR-04.4: agregasi D2 dilakukan backend, frontend hanya menampilkan.
-  const [recapRows, setRecapRows] = useState<RecapRow[]>([]);
-  const [rekapError, setRekapError] = useState<string | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  // FR-04.2 & FR-04.3: Hanya membaca dari D2
+  const filteredTransactions = useMemo(() => {
+    if (isInvalidRange) return [];
+    if (preset === 'semua') return transactions;
+    return transactions.filter((tx) =>
+      isWithinDateRange(tx.createdAt, startDate, endDate)
+    );
+  }, [transactions, preset, startDate, endDate, isInvalidRange]);
 
-  useEffect(() => {
-    if (isInvalidRange) {
-      setRecapRows([]);
-      setRekapError(null);
-      return;
-    }
-    const params = preset === 'semua' ? {} : { startDate, endDate };
-    let active = true;
-    setRekapError(null);
-    api.rekap(params)
-      .then((result) => {
-        if (!active) return;
-        setRecapRows(result.recap);
-        setRekapError(null);
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setRecapRows([]);
-        setRekapError(errorMessage(error));
+  const recapRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        productId: string;
+        productCode: string;
+        name: string;
+        image?: string;
+        qty: number;
+        revenue: number;
+      }
+    >();
+
+    filteredTransactions.forEach((tx) => {
+      tx.items.forEach((item) => {
+        const key = `${item.productId}::${item.name}`;
+        const existing = map.get(key);
+        if (existing) {
+          existing.qty += item.qty;
+          existing.revenue += item.subtotal;
+        } else {
+          map.set(key, {
+            productId: item.productId,
+            productCode: item.productCode,
+            name: item.name,
+            image: productById.get(item.productId)?.image,
+            qty: item.qty,
+            revenue: item.subtotal,
+          });
+        }
       });
-    return () => { active = false; };
-  }, [preset, startDate, endDate, isInvalidRange, reloadKey]);
+    });
+
+    return Array.from(map.values()).sort((a, b) => b.qty - a.qty);
+  }, [filteredTransactions, productById]);
 
   const totalUnits = useMemo(
     () => recapRows.reduce((sum, r) => sum + r.qty, 0),
@@ -74,14 +112,6 @@ export const RekapPage: React.FC = () => {
     () => recapRows.reduce((sum, r) => sum + r.revenue, 0),
     [recapRows]
   );
-
-  // Tertinggi dihitung dari semua baris, bukan dari asumsi urutan backend.
-  const maxQty = useMemo(
-    () => Math.max(0, ...recapRows.map((r) => r.qty)),
-    [recapRows]
-  );
-
-  const retry = () => setReloadKey((key) => key + 1);
 
   const handleDownloadCsv = () => {
     const header = ['Kode Produk', 'Nama Produk', 'Jumlah Terjual (Unit)', 'Total Nilai (Rp)'];
@@ -96,47 +126,63 @@ export const RekapPage: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `rekap-barang-keluar-${toDateInputValue(new Date())}.csv`;
+    link.download = `laporan-barang-keluar-${toDateInputValue(new Date())}.csv`;
     link.click();
     URL.revokeObjectURL(url);
   };
 
-  const periods = [
-    { id: 'hari_ini' as const, label: 'Hari ini' },
-    { id: '7_hari' as const, label: '7 hari' },
-    { id: 'bulan_ini' as const, label: 'Bulan ini' },
-    { id: 'semua' as const, label: 'Semua waktu' },
-    { id: 'kustom' as const, label: 'Pilih tanggal' },
-  ];
-
   return (
     <div className="space-y-5">
-      <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 rule-b pb-4">
+      {/* Header matching screen 4 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-arang">Rekap barang keluar</h1>
-          <p className="meta mt-1">
-            Dihitung dari transaksi final tunai; transaksi batal tidak ikut terhitung.
+          <h1 className="text-xl sm:text-2xl font-extrabold text-arang tracking-tight">
+            Laporan &amp; Rekap Barang Keluar
+          </h1>
+          <p className="text-xs sm:text-sm text-abu">
+            Dihitung hanya dari Transaksi Final (D2). Transaksi batal dan gagal bayar tidak masuk.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleDownloadCsv}
-          disabled={recapRows.length === 0 || isInvalidRange}
-          className="btn btn-outline press shrink-0"
-        >
-          Unduh CSV
-        </button>
-      </header>
 
-      <section aria-label="Periode rekap" className="space-y-3 rule-b pb-4">
-        <div className="tabbar" role="group" aria-label="Pilih periode rekap">
-          {periods.map((item) => (
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="min-h-[40px] px-3.5 rounded-full bg-kartu border border-kertas-border text-xs font-bold text-arang inline-flex items-center gap-2 shadow-xs">
+            <Calendar className="w-3.5 h-3.5 text-cabai" />
+            <span>{preset === 'semua' ? 'Semua Periode' : `${startDate} s.d. ${endDate}`}</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={handleDownloadCsv}
+            disabled={recapRows.length === 0 || isInvalidRange}
+            className="min-h-[40px] px-4 rounded-full bg-cabai hover:bg-cabai-dark text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-xs disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" strokeWidth={2.25} />
+            Unduh CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Period Filter Pills */}
+      <section className="bg-kartu border border-kertas-border rounded-2xl p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { id: 'semua', label: 'Semua' },
+              { id: 'hari_ini', label: 'Hari Ini' },
+              { id: '7_hari', label: '7 Hari' },
+              { id: 'bulan_ini', label: 'Bulan Ini' },
+              { id: 'kustom', label: 'Pilih Tanggal' },
+            ] as const
+          ).map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => selectPreset(item.id)}
-              aria-pressed={preset === item.id}
-              className={`tab ${preset === item.id ? 'is-active' : 'text-abu'}`}
+              className={`min-h-[36px] px-4 rounded-full text-xs sm:text-sm font-bold transition-colors cursor-pointer ${
+                preset === item.id
+                  ? 'bg-cabai text-white'
+                  : 'bg-kertas border border-kertas-border text-abu hover:text-arang'
+              }`}
             >
               {item.label}
             </button>
@@ -144,10 +190,13 @@ export const RekapPage: React.FC = () => {
         </div>
 
         {preset !== 'semua' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div>
-              <label htmlFor="rekap-start-date" className="block text-xs font-semibold text-abu mb-1">
-                Tanggal awal
+              <label
+                htmlFor="rekap-start-date"
+                className="block text-xs font-bold text-abu mb-1"
+              >
+                Tanggal Awal
               </label>
               <input
                 id="rekap-start-date"
@@ -157,12 +206,15 @@ export const RekapPage: React.FC = () => {
                   setPreset('kustom');
                   setStartDate(e.target.value);
                 }}
-                className="field min-h-[42px] px-3 text-sm"
+                className="w-full min-h-[42px] px-3.5 rounded-xl bg-kertas border border-kertas-border text-sm font-semibold text-arang focus:outline-none focus:border-cabai"
               />
             </div>
             <div>
-              <label htmlFor="rekap-end-date" className="block text-xs font-semibold text-abu mb-1">
-                Tanggal akhir
+              <label
+                htmlFor="rekap-end-date"
+                className="block text-xs font-bold text-abu mb-1"
+              >
+                Tanggal Akhir
               </label>
               <input
                 id="rekap-end-date"
@@ -172,79 +224,142 @@ export const RekapPage: React.FC = () => {
                   setPreset('kustom');
                   setEndDate(e.target.value);
                 }}
-                className="field min-h-[42px] px-3 text-sm"
+                className={`w-full min-h-[42px] px-3.5 rounded-xl bg-kertas border text-sm font-semibold text-arang focus:outline-none ${
+                  isInvalidRange
+                    ? 'border-cabai'
+                    : 'border-kertas-border focus:border-cabai'
+                }`}
               />
             </div>
           </div>
         )}
 
         {isInvalidRange && (
-          <p role="alert" className="text-sm text-cabai">
-            Periode tidak valid: tanggal akhir tidak boleh sebelum tanggal awal.
-          </p>
+          <div
+            role="alert"
+            className="rounded-xl bg-cabai-soft text-cabai px-4 py-3 text-sm font-semibold flex items-center gap-2"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>
+              Periode tidak valid: tanggal akhir tidak boleh sebelum tanggal awal.
+            </span>
+          </div>
         )}
       </section>
 
-      {rekapError && (
-        <p role="alert" className="text-sm text-cabai">
-          {rekapError}{' '}
-          <button type="button" onClick={retry} className="link-action">
-            Coba lagi
-          </button>
-        </p>
-      )}
-
-      <section aria-label="Ringkasan penjualan" className="rule-b pb-5">
-        <strong className="figure block">{formatRp(totalRevenue)}</strong>
-        <p className="text-xs text-abu mt-3 tabular-nums">
-          {recapRows.length} produk · {totalUnits} unit keluar · tertinggi {maxQty} unit
-        </p>
-      </section>
-
-      {!isInvalidRange && !rekapError && recapRows.length === 0 ? (
-        <div className="rule-dashed py-10 text-center">
-          <p className="font-semibold text-arang">Belum ada penjualan pada periode ini.</p>
-          <p className="text-xs text-abu mt-1">Data hanya berisi transaksi final tunai.</p>
+      {/* Summary Cards matching Screen 4 */}
+      <div className="space-y-3.5">
+        <div className="bg-kartu border border-kertas-border rounded-2xl p-5 shadow-xs flex items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <span className="w-12 h-12 rounded-2xl bg-cabai-soft text-cabai inline-flex items-center justify-center shrink-0">
+              <TrendingUp className="w-6 h-6" strokeWidth={2} />
+            </span>
+            <div>
+              <div className="text-2xl sm:text-3xl font-extrabold text-arang tabular-nums">
+                {formatRp(totalRevenue)}
+              </div>
+              <p className="text-xs sm:text-sm font-medium text-abu">Total Penjualan</p>
+            </div>
+          </div>
+          <span className="px-3 py-1 rounded-full bg-daun-soft text-daun text-xs font-extrabold">
+            {filteredTransactions.length > 0 ? 'Data Final' : 'Kosong'}
+          </span>
         </div>
+
+        <div className="grid grid-cols-2 gap-3.5">
+          <div className="bg-kartu border border-kertas-border rounded-2xl p-4 sm:p-5 shadow-xs flex items-center gap-3.5">
+            <span className="w-11 h-11 rounded-2xl bg-cabai-soft text-cabai inline-flex items-center justify-center shrink-0">
+              <ShoppingCart className="w-5 h-5" strokeWidth={2} />
+            </span>
+            <div>
+              <div className="text-xl sm:text-2xl font-extrabold text-arang tabular-nums">
+                {filteredTransactions.length}
+              </div>
+              <p className="text-xs text-abu font-medium">Transaksi</p>
+            </div>
+          </div>
+
+          <div className="bg-kartu border border-kertas-border rounded-2xl p-4 sm:p-5 shadow-xs flex items-center gap-3.5">
+            <span className="w-11 h-11 rounded-2xl bg-kunyit-soft text-kunyit-ink inline-flex items-center justify-center shrink-0">
+              <Package className="w-5 h-5" strokeWidth={2} />
+            </span>
+            <div>
+              <div className="text-xl sm:text-2xl font-extrabold text-arang tabular-nums">
+                {totalUnits}
+              </div>
+              <p className="text-xs text-abu font-medium">Produk Terjual</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Grafik Penjualan + Produk Terlaris */}
+      {!isInvalidRange && recapRows.length === 0 ? (
+        <EmptyStateCard
+          variant="data"
+          title="Tidak ada data"
+          description="Data penjualan pada periode yang Anda pilih belum tersedia."
+          actionLabel="Tampilkan Semua Periode"
+          onAction={() => selectPreset('semua')}
+        />
       ) : (
-        !isInvalidRange &&
-        !rekapError && (
-          <section aria-label="Rekap per produk">
-            <h2 className="section-title mb-2">Per produk</h2>
-            <div className="hidden sm:flex items-center justify-between pb-2 text-xs font-semibold text-abu">
-              <span>Produk</span>
-              <span>Terjual · Nilai</span>
-            </div>
-            <div className="ledger">
-              {recapRows.map((row, idx) => (
-                <div
-                  className="ledger-row flex-wrap sm:flex-nowrap"
-                  key={`${row.productCode}-${row.name}`}
-                >
-                  <span className="amount text-xs text-abu-halus w-6 shrink-0">
-                    {String(idx + 1).padStart(2, '0')}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <span className="block font-semibold text-arang truncate">{row.name}</span>
-                    <span className="text-xs text-abu-halus tabular-nums block truncate">
-                      {row.productCode}
-                    </span>
-                  </div>
-                  <div className="w-full sm:w-auto flex items-baseline justify-between sm:justify-end gap-5 pl-8 sm:pl-0">
-                    <span className="text-xs text-abu shrink-0">
-                      Terjual{' '}
-                      <span className="amount text-sm font-semibold text-arang">
-                        {row.qty} unit
+        !isInvalidRange && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <section className="lg:col-span-6 bg-kartu border border-kertas-border rounded-2xl p-5 shadow-xs space-y-3">
+              <h2 className="text-base sm:text-lg font-extrabold text-arang">
+                Grafik Penjualan
+              </h2>
+              <SalesChart transactions={filteredTransactions} height={190} />
+            </section>
+
+            <section className="lg:col-span-6 bg-kartu border border-kertas-border rounded-2xl p-5 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base sm:text-lg font-extrabold text-arang">
+                  Rekap Produk Terjual
+                </h2>
+                <span className="text-xs font-bold text-cabai">
+                  {recapRows.length} produk
+                </span>
+              </div>
+
+              <div className="divide-y divide-kertas-border">
+                {recapRows.map((row) => (
+                  <div
+                    key={`${row.productCode}-${row.name}`}
+                    className="py-3 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-11 h-11 rounded-xl bg-kertas border border-kertas-border flex items-center justify-center shrink-0 overflow-hidden">
+                        {row.image ? (
+                          <img
+                            src={row.image}
+                            alt={row.name}
+                            className="w-full h-full object-contain p-1"
+                          />
+                        ) : (
+                          <Package className="w-4 h-4 text-abu-halus" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-arang truncate">
+                          {row.name}
+                        </h3>
+                        <p className="text-xs text-abu tabular-nums">
+                          {row.qty} unit terjual · {row.productCode}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <span className="text-sm font-extrabold text-arang tabular-nums block">
+                        {formatRp(row.revenue)}
                       </span>
-                    </span>
-                    <span className="amount text-sm sm:text-base font-semibold text-arang">
-                      {formatRp(row.revenue)}
-                    </span>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </section>
+                ))}
+              </div>
+            </section>
+          </div>
         )
       )}
     </div>

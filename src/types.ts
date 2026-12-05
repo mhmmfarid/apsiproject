@@ -5,7 +5,7 @@ export interface Product {
   code: string;
   name: string;
   price: number;
-  stock: number;
+  stock?: number;
   category: ProductCategory;
   unit: string;
   image: string;
@@ -23,7 +23,6 @@ export interface DraftItem {
   image?: string;
   unit?: string;
   qty: number;
-  stock?: number;
 }
 
 export interface DraftTransaction {
@@ -58,4 +57,5 @@ export type AppPage =
   | 'struk'
   | 'produk'
   | 'rekap'
-  | 'riwayat';
+  | 'riwayat'
+  | 'pengaturan';

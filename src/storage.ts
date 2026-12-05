@@ -28,7 +28,12 @@ export function loadProducts(): Product[] {
         stock: Number(p.stock ?? seedMatch?.stock ?? 0),
         category: p.category || seedMatch?.category || 'Sembako',
         unit: p.unit || seedMatch?.unit || 'Satuan',
-        image: (p.image && !p.image.endsWith('.png') ? p.image : undefined) || seedMatch?.image || '/images/products/minyak-goreng.jpg',
+        image:
+          (p.image && !p.image.endsWith('.png') && !p.image.endsWith('.svg')
+            ? p.image
+            : undefined) ||
+          seedMatch?.image ||
+          '/images/products/minyak-goreng.jpg',
         isPopular: p.isPopular ?? seedMatch?.isPopular ?? false,
         active: p.active !== false,
         createdAt: p.createdAt || new Date().toISOString(),
@@ -65,7 +70,10 @@ export function loadDraft(): DraftTransaction {
         const seedMatch = seedById.get(item.productId);
         return {
           ...item,
-          image: (item.image && !item.image.endsWith('.png') ? item.image : undefined) || seedMatch?.image,
+          image:
+            (item.image && !item.image.endsWith('.png') && !item.image.endsWith('.svg')
+              ? item.image
+              : undefined) || seedMatch?.image,
           unit: item.unit || seedMatch?.unit,
         };
       }),

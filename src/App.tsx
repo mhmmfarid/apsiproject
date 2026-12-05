@@ -1,137 +1,224 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
+import { createSeedTransactions, SEED_DRAFT, SEED_PRODUCTS } from './data/seed';
 import { BerandaPage } from './pages/BerandaPage';
 import { PembayaranPage } from './pages/PembayaranPage';
+import { PengaturanPage } from './pages/PengaturanPage';
 import { ProdukPage } from './pages/ProdukPage';
 import { RekapPage } from './pages/RekapPage';
 import { RiwayatPage } from './pages/RiwayatPage';
 import { StrukPage } from './pages/StrukPage';
 import { TransaksiPage } from './pages/TransaksiPage';
-import { api, Bootstrap } from './api';
-import { AppPage, Transaction } from './types';
-
-const message = (error: unknown) => (error instanceof Error ? error.message : 'Terjadi kesalahan.');
+import {
+  loadDraft,
+  loadProducts,
+  loadTransactions,
+  saveDraft,
+  saveProducts,
+  saveTransactions,
+} from './storage';
+import { AppPage, DraftTransaction, Product, Transaction } from './types';
 
 export default function App() {
-  const [page, setPage] = useState<AppPage>('transaksi');
-  const [data, setData] = useState<Bootstrap | null>(null);
+  const [page, setPage] = useState<AppPage>('beranda');
+  const [products, setProducts] = useState<Product[]>(() => loadProducts());
+  const [draft, setDraft] = useState<DraftTransaction>(() => loadDraft());
+  const [transactions, setTransactions] = useState<Transaction[]>(() => loadTransactions());
   const [activeReceipt, setActiveReceipt] = useState<Transaction | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.bootstrap()
-      .then(setData)
-      .catch((e) => setError(message(e)));
-  }, []);
+    saveProducts(products);
+  }, [products]);
 
-  const guard = async (action: () => Promise<void>) => {
-    try {
-      await action();
-      setError(null);
-    } catch (e) {
-      setError(message(e));
-    }
-  };
+  useEffect(() => {
+    saveDraft(draft);
+  }, [draft]);
 
-  if (!data) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-kertas text-arang">
-        {error ? <p role="alert" className="font-bold">{error}</p> : <p className="font-bold">Memuat data warung…</p>}
-      </div>
-    );
-  }
+  useEffect(() => {
+    saveTransactions(transactions);
+  }, [transactions]);
 
-  const { products, draft, transactions } = data;
   const draftItemCount = draft.items.reduce((sum, item) => sum + item.qty, 0);
 
-  const handleAddProductToDraft = (productId: string, qty = 1) =>
-    guard(async () => {
-      setDraft(await api.addItem(productId, qty));
-    });
-
-  const handleUpdateDraftQty = (productId: string, nextQty: number) =>
-    guard(async () => {
-      if (nextQty < 1) {
-        setDraft(await api.removeItem(productId));
-        return;
+  const handleAddProductToDraft = (product: Product, qty = 1) => {
+    const now = new Date().toISOString();
+    setDraft((prev) => {
+      const existing = prev.items.find((item) => item.productId === product.id);
+      if (existing) {
+        return {
+          items: prev.items.map((item) =>
+            item.productId === product.id
+              ? { ...item, qty: item.qty + qty }
+              : item
+          ),
+          updatedAt: now,
+        };
       }
-      setDraft(await api.updateItem(productId, nextQty));
+      return {
+        items: [
+          ...prev.items,
+          {
+            productId: product.id,
+            productCode: product.code,
+            name: product.name,
+            unitPrice: product.price,
+            image: product.image,
+            unit: product.unit,
+            qty,
+          },
+        ],
+        updatedAt: now,
+      };
+    });
+  };
+
+  const handleUpdateDraftQty = (productId: string, nextQty: number) => {
+    const now = new Date().toISOString();
+    setDraft((prev) => ({
+      items: prev.items.map((item) =>
+        item.productId === productId ? { ...item, qty: nextQty } : item
+      ),
+      updatedAt: now,
+    }));
+  };
+
+  const handleRemoveDraftItem = (productId: string) => {
+    const now = new Date().toISOString();
+    setDraft((prev) => {
+      const filtered = prev.items.filter((item) => item.productId !== productId);
+      return {
+        items: filtered,
+        updatedAt: filtered.length > 0 ? now : null,
+      };
+    });
+  };
+
+  const handleCancelDraft = () => {
+    setDraft({ items: [], updatedAt: null });
+  };
+
+  const handleCompletePayment = (amountReceived: number) => {
+    if (draft.items.length === 0) return;
+
+    const details = draft.items.map((item) => ({
+      productId: item.productId,
+      productCode: item.productCode,
+      name: item.name,
+      unitPrice: item.unitPrice,
+      qty: item.qty,
+      subtotal: item.unitPrice * item.qty,
+    }));
+
+    const total = details.reduce((sum, item) => sum + item.subtotal, 0);
+    if (amountReceived < total) return;
+
+    const nextSeq = transactions.length + 1;
+    const code = `TRX-${String(nextSeq).padStart(3, '0')}`;
+
+    const finalTx: Transaction = {
+      id: `tx-${Date.now()}`,
+      code,
+      createdAt: new Date().toISOString(),
+      items: details,
+      total,
+      paymentMethod: 'tunai',
+      amountPaid: amountReceived,
+      change: amountReceived - total,
+    };
+
+    const qtyBoughtByProductId = new Map<string, number>();
+    draft.items.forEach((item) => {
+      qtyBoughtByProductId.set(
+        item.productId,
+        (qtyBoughtByProductId.get(item.productId) ?? 0) + item.qty
+      );
     });
 
-  const handleRemoveDraftItem = (productId: string) =>
-    guard(async () => {
-      setDraft(await api.removeItem(productId));
-    });
+    setProducts((prev) =>
+      prev.map((p) => {
+        const bought = qtyBoughtByProductId.get(p.id);
+        if (!bought || typeof p.stock !== 'number') return p;
+        return { ...p, stock: Math.max(0, p.stock - bought) };
+      })
+    );
 
-  const handleCancelDraft = () =>
-    guard(async () => {
-      setDraft(await api.cancel());
-    });
+    setTransactions((prev) => [finalTx, ...prev]);
+    setDraft({ items: [], updatedAt: null });
+    setActiveReceipt(finalTx);
+    setPage('struk');
+  };
 
-  const handleCompletePayment = (amountPaid: number) =>
-    guard(async () => {
-      const transaction = await api.pay(amountPaid);
-      setData((prev) => prev && {
-        ...prev,
-        transactions: [transaction, ...prev.transactions],
-        draft: { items: [], updatedAt: null },
-      });
-      setActiveReceipt(transaction);
-      setPage('struk');
+  const handleSaveProduct = (updated: Product) => {
+    setProducts((prev) => {
+      const exists = prev.some((p) => p.id === updated.id);
+      if (exists) {
+        return prev.map((p) => (p.id === updated.id ? updated : p));
+      }
+      return [updated, ...prev];
     });
+  };
 
-  const handleSaveProduct = (updated: (typeof products)[number]) =>
-    guard(async () => {
-      const exists = products.some((p) => p.id === updated.id);
-      const saved = exists
-        ? await api.updateProduct(updated.id, updated)
-        : await api.saveProduct(updated);
-      setData((prev) => prev && {
-        ...prev,
-        products: exists
-          ? prev.products.map((p) => (p.id === saved.id ? saved : p))
-          : [saved, ...prev.products],
-      });
-    });
+  const handleDeleteOrDeactivateProduct = (
+    productId: string,
+    hasSoldHistory: boolean
+  ) => {
+    if (hasSoldHistory) {
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === productId
+            ? { ...p, active: false, updatedAt: new Date().toISOString() }
+            : p
+        )
+      );
+    } else {
+      setProducts((prev) => prev.filter((p) => p.id !== productId));
+    }
+    setDraft((prev) => ({
+      items: prev.items.filter((item) => item.productId !== productId),
+      updatedAt: prev.items.length > 0 ? new Date().toISOString() : null,
+    }));
+  };
 
-  const handleDeleteOrDeactivateProduct = (productId: string) =>
-    guard(async () => {
-      const result = await api.deleteProduct(productId);
-      setData((prev) => prev && {
-        ...prev,
-        products: result.deleted
-          ? prev.products.filter((p) => p.id !== productId)
-          : prev.products.map((p) => (p.id === productId ? { ...p, active: false } : p)),
-      });
-    });
+  const handleReactivateProduct = (productId: string) => {
+    setProducts((prev) =>
+      prev.map((p) =>
+        p.id === productId
+          ? { ...p, active: true, updatedAt: new Date().toISOString() }
+          : p
+      )
+    );
+  };
 
-  const handleReactivateProduct = (productId: string) =>
-    guard(async () => {
-      const saved = await api.activateProduct(productId);
-      setData((prev) => prev && {
-        ...prev,
-        products: prev.products.map((p) => (p.id === productId ? saved : p)),
-      });
-    });
+  const handleViewReceipt = (tx: Transaction) => {
+    setActiveReceipt(tx);
+    setPage('struk');
+  };
 
-  const setDraft = (next: Bootstrap['draft']) =>
-    setData((prev) => prev && { ...prev, draft: next });
+  const handleResetDemoData = () => {
+    setProducts(SEED_PRODUCTS);
+    setDraft(SEED_DRAFT);
+    setTransactions(createSeedTransactions());
+    setActiveReceipt(null);
+  };
 
   return (
-    <AppShell currentPage={page} draftItemCount={draftItemCount} onNavigate={setPage}>
-      {error && (
-        <div role="alert" className="mb-5 border-l-2 border-cabai bg-cabai-soft/50 px-3 py-2 text-sm font-semibold text-cabai">
-          {error}
-        </div>
-      )}
-
+    <AppShell
+      currentPage={page}
+      draftItemCount={draftItemCount}
+      onNavigate={setPage}
+    >
       {page === 'beranda' && (
         <BerandaPage
           products={products}
           draft={draft}
           transactions={transactions}
           onNavigate={setPage}
-          onViewReceipt={(tx) => { setActiveReceipt(tx); setPage('struk'); }}
+          onViewReceipt={handleViewReceipt}
+          onAddProductToDraft={handleAddProductToDraft}
+          onUpdateDraftQty={handleUpdateDraftQty}
+          onRemoveDraftItem={handleRemoveDraftItem}
+          onSaveProduct={handleSaveProduct}
+          onDeleteOrDeactivateProduct={handleDeleteOrDeactivateProduct}
         />
       )}
 
@@ -139,7 +226,7 @@ export default function App() {
         <TransaksiPage
           products={products}
           draft={draft}
-          onAddProduct={(product, qty) => handleAddProductToDraft(product.id, qty)}
+          onAddProduct={handleAddProductToDraft}
           onUpdateQty={handleUpdateDraftQty}
           onRemoveItem={handleRemoveDraftItem}
           onCancelTransaction={handleCancelDraft}
@@ -173,10 +260,24 @@ export default function App() {
         />
       )}
 
-      {page === 'rekap' && <RekapPage />}
+      {page === 'rekap' && (
+        <RekapPage products={products} transactions={transactions} />
+      )}
 
       {page === 'riwayat' && (
-        <RiwayatPage onViewReceipt={(tx) => { setActiveReceipt(tx); setPage('struk'); }} />
+        <RiwayatPage
+          transactions={transactions}
+          onViewReceipt={handleViewReceipt}
+        />
+      )}
+
+      {page === 'pengaturan' && (
+        <PengaturanPage
+          products={products}
+          draft={draft}
+          transactions={transactions}
+          onResetDemoData={handleResetDemoData}
+        />
       )}
     </AppShell>
   );

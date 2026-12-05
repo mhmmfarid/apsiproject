@@ -1,5 +1,22 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Minus, Plus, Search, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowRight,
+  Coffee,
+  Flame,
+  LayoutGrid,
+  Minus,
+  Package,
+  Plus,
+  Search,
+  ShoppingCart,
+  Sparkles,
+  Trash2,
+  Utensils,
+  Wheat,
+  X,
+} from 'lucide-react';
+import { EmptyStateCard } from '../components/EmptyStateCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { PRODUCT_CATEGORIES } from '../data/seed';
 import { DraftTransaction, Product, ProductCategory } from '../types';
@@ -15,29 +32,19 @@ interface TransaksiPageProps {
   onProceedToPay: () => void;
 }
 
-type CategoryFilter = 'Semua' | 'Terlaris' | ProductCategory;
-type SortMode = 'terlaris' | 'nama' | 'termurah';
+type CategoryFilter = 'Semua' | ProductCategory;
 
-const CATEGORY_TABS: Array<{ id: CategoryFilter; label: string }> = [
-  { id: 'Semua', label: 'Semua' },
-  { id: 'Terlaris', label: 'Terlaris' },
-  { id: 'Sembako', label: 'Sembako' },
-  { id: 'Makanan', label: 'Makanan' },
-  { id: 'Minuman', label: 'Minuman' },
-  { id: 'Kebutuhan', label: 'Kebutuhan' },
+const CATEGORY_ITEMS: Array<{
+  id: CategoryFilter;
+  label: string;
+  Icon: React.FC<{ className?: string; strokeWidth?: number }>;
+}> = [
+  { id: 'Semua', label: 'Semua', Icon: LayoutGrid },
+  { id: 'Sembako', label: 'Sembako', Icon: Wheat },
+  { id: 'Makanan', label: 'Makanan', Icon: Utensils },
+  { id: 'Minuman', label: 'Minuman', Icon: Coffee },
+  { id: 'Kebutuhan', label: 'Kebutuhan', Icon: Sparkles },
 ];
-
-const validateQtyText = (raw: string): { value?: number; error?: string } => {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { error: 'Jumlah tidak boleh kosong (minimal 1).' };
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
-    return { error: 'Jumlah harus berupa bilangan bulat lebih dari 0.' };
-  }
-  return { value: parsed };
-};
 
 export const TransaksiPage: React.FC<TransaksiPageProps> = ({
   products,
@@ -50,13 +57,13 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>('Semua');
-  const [sortMode, setSortMode] = useState<SortMode>('terlaris');
   const [qtyInputs, setQtyInputs] = useState<Record<string, string>>({});
   const [qtyErrors, setQtyErrors] = useState<Record<string, string>>({});
   const [showCancelDialog, setShowCancelDialog] = useState(false);
   const [detailProduct, setDetailProduct] = useState<Product | null>(null);
   const [detailQty, setDetailQty] = useState(1);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cartPanelRef = useRef<HTMLElement | null>(null);
 
   const allActiveProducts = useMemo(
@@ -64,10 +71,14 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
     [products]
   );
 
+  const productById = useMemo(
+    () => new Map(allActiveProducts.map((p) => [p.id, p])),
+    [allActiveProducts]
+  );
+
   const categoryCounts = useMemo(() => {
     const counts: Record<CategoryFilter, number> = {
       Semua: allActiveProducts.length,
-      Terlaris: allActiveProducts.filter((p) => p.isPopular).length,
       Sembako: 0,
       Makanan: 0,
       Minuman: 0,
@@ -81,15 +92,8 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = allActiveProducts.filter((p) => {
-      if (activeCategory === 'Terlaris' && !p.isPopular) return false;
-      if (
-        activeCategory !== 'Semua' &&
-        activeCategory !== 'Terlaris' &&
-        p.category !== activeCategory
-      ) {
-        return false;
-      }
+    return allActiveProducts.filter((p) => {
+      if (activeCategory !== 'Semua' && p.category !== activeCategory) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -97,17 +101,7 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
         p.category.toLowerCase().includes(q)
       );
     });
-
-    if (sortMode === 'nama') {
-      return [...list].sort((a, b) => a.name.localeCompare(b.name, 'id'));
-    }
-    if (sortMode === 'termurah') {
-      return [...list].sort((a, b) => a.price - b.price);
-    }
-    return [...list].sort(
-      (a, b) => Number(Boolean(b.isPopular)) - Number(Boolean(a.isPopular))
-    );
-  }, [allActiveProducts, activeCategory, searchQuery, sortMode]);
+  }, [allActiveProducts, activeCategory, searchQuery]);
 
   const draftQtyMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -127,80 +121,87 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
 
   const hasInvalidQty = Object.values(qtyErrors).some(Boolean);
 
-  // Local text while typing. Validation feedback is immediate, but nothing is
-  // written to the draft until the field is committed on blur.
-  const handleQtyTextChange = (productId: string, raw: string, stock: number) => {
+  const handleQtyTextChange = (productId: string, raw: string) => {
     setQtyInputs((prev) => ({ ...prev, [productId]: raw }));
-    const { value, error } = validateQtyText(raw);
-    const stockError =
-      !error && value !== undefined && value > stock
-        ? `Stok hanya tersisa ${stock}.`
-        : error;
-    setQtyErrors((prev) => {
-      if (!stockError) {
-        const next = { ...prev };
-        delete next[productId];
-        return next;
-      }
-      return { ...prev, [productId]: stockError };
-    });
-  };
-
-  // Commit on blur (Enter blurs the field through onKeyDown). Invalid text is
-  // discarded and the field falls back to the authoritative draft quantity.
-  const commitQty = (productId: string, serverQty: number) => {
-    const raw = qtyInputs[productId];
-    if (raw === undefined) return;
-
-    const { value, error } = validateQtyText(raw);
-    setQtyInputs((prev) => {
-      const next = { ...prev };
-      delete next[productId];
-      return next;
-    });
-    setQtyErrors((prev) => {
-      const next = { ...prev };
-      delete next[productId];
-      return next;
-    });
-    if (error || value === undefined) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setQtyErrors((prev) => ({
+        ...prev,
+        [productId]: 'Jumlah tidak boleh kosong (minimal 1).',
+      }));
       return;
     }
-    if (value !== serverQty) {
-      onUpdateQty(productId, value);
+    const parsed = Number(trimmed);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      setQtyErrors((prev) => ({
+        ...prev,
+        [productId]: 'Jumlah harus berupa bilangan bulat lebih dari 0.',
+      }));
+      return;
     }
-  };
 
-  const clearLocalQty = (productId: string) => {
-    setQtyInputs((prev) => {
-      const next = { ...prev };
-      delete next[productId];
-      return next;
-    });
+    const stockLimit = productById.get(productId)?.stock;
+    if (typeof stockLimit === 'number' && parsed > stockLimit) {
+      setQtyErrors((prev) => ({
+        ...prev,
+        [productId]: `Melebihi stok tersedia (${stockLimit}).`,
+      }));
+      return;
+    }
+
     setQtyErrors((prev) => {
       const next = { ...prev };
       delete next[productId];
       return next;
     });
+    onUpdateQty(productId, parsed);
   };
 
   const handleStepQty = (productId: string, delta: number, currentQty: number) => {
-    // Drop any typed text so the field tracks the server qty, never a stale
-    // optimistic value that could survive a failed API call.
-    clearLocalQty(productId);
     const nextQty = currentQty + delta;
+    const stockLimit = productById.get(productId)?.stock;
+    if (delta > 0 && typeof stockLimit === 'number' && nextQty > stockLimit) {
+      return;
+    }
+
     if (nextQty <= 0) {
+      setQtyErrors((prev) => {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      });
+      setQtyInputs((prev) => {
+        const copy = { ...prev };
+        delete copy[productId];
+        return copy;
+      });
       onRemoveItem(productId);
       return;
     }
+    setQtyErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[productId];
+      return copy;
+    });
+    setQtyInputs((prev) => ({ ...prev, [productId]: String(nextQty) }));
     onUpdateQty(productId, nextQty);
   };
 
   const handleQuickAdd = (product: Product, qty = 1) => {
     const current = draftQtyMap.get(product.id) ?? 0;
-    if (current + qty > (product.stock ?? 0)) return;
-    clearLocalQty(product.id);
+    if (typeof product.stock === 'number' && current + qty > product.stock) {
+      return;
+    }
     onAddProduct(product, qty);
+    setQtyInputs((prev) => ({
+      ...prev,
+      [product.id]: String(current + qty),
+    }));
+    setQtyErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[product.id];
+      return copy;
+    });
   };
 
   const handleConfirmCancel = () => {
@@ -210,361 +211,409 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
     onCancelTransaction();
   };
 
-  const openDetailModal = (product: Product) => {
-    setDetailProduct(product);
-    setDetailQty(1);
-  };
-
   return (
-    <div className="pb-20 lg:pb-0">
-      <header className="rule-b pb-3">
-        <h1 className="text-2xl font-semibold text-arang">Pilih produk</h1>
-        <p className="meta mt-1 text-sm">Catat belanjaan, lalu bayar tunai di kasir.</p>
-      </header>
+    <div className="space-y-4 pb-20 lg:pb-0">
+      {/* Top Search Bar */}
+      <div className="relative">
+        <Search
+          className="w-5 h-5 text-abu-halus absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none"
+          strokeWidth={2}
+        />
+        <input
+          ref={searchInputRef}
+          type="search"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Cari produk warung..."
+          aria-label="Cari produk"
+          className="w-full min-h-[48px] pl-12 pr-4 rounded-2xl bg-kartu border border-kertas-border text-sm sm:text-base text-arang placeholder:text-abu-halus focus:outline-none focus:border-cabai focus:ring-2 focus:ring-cabai/15 shadow-xs"
+        />
+      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start mt-5">
-        {/* Katalog — daftar berbaris, bukan kartu etalase. */}
-        <section aria-label="Katalog produk warung" className="lg:col-span-7 xl:col-span-8">
-          <div className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
-              <Search
-                className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-abu-halus pointer-events-none"
-                strokeWidth={2}
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari nama, kode, atau kategori produk…"
-                aria-label="Cari produk"
-                className="field h-12 pl-11 pr-3 text-base"
-              />
-            </div>
-            <select
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              aria-label="Urutkan produk"
-              className="field h-12 px-3 text-sm font-semibold sm:w-60"
-            >
-              <option value="terlaris">Urutkan: terlaris</option>
-              <option value="nama">Urutkan: nama A–Z</option>
-              <option value="termurah">Urutkan: harga termurah</option>
-            </select>
-          </div>
-
-          <div className="tabbar mt-3" role="group" aria-label="Kategori produk">
-            {CATEGORY_TABS.map(({ id, label }) => {
-              const isSelected = activeCategory === id;
+      {/* Main Split: Left Vertical Category Rail + Product Grid | Right Sticky Cart */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-7 xl:col-span-8 flex flex-col sm:flex-row gap-3.5 items-start">
+          <aside
+            className="w-full sm:w-24 shrink-0 flex sm:flex-col gap-2 overflow-x-auto pb-1 sm:pb-0"
+            role="tablist"
+            aria-label="Kategori produk"
+          >
+            {CATEGORY_ITEMS.map(({ id, label, Icon }) => {
+              const selected = activeCategory === id;
               return (
                 <button
                   key={id}
                   type="button"
-                  aria-pressed={isSelected}
+                  role="tab"
+                  aria-selected={selected}
                   onClick={() => setActiveCategory(id)}
-                  className={`tab ${isSelected ? 'is-active' : ''}`}
+                  className={`min-w-[84px] sm:min-w-0 sm:w-full py-3 px-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 ${
+                    selected
+                      ? 'bg-cabai border-cabai text-white shadow-xs'
+                      : 'bg-kartu border-kertas-border text-abu hover:text-arang hover:border-cabai/40'
+                  }`}
                 >
-                  {label}
-                  <span className="tab-count">{categoryCounts[id]}</span>
+                  <Icon className="w-5 h-5" strokeWidth={2} />
+                  <span className="text-[11px] font-bold leading-tight">{label}</span>
+                  <span
+                    className={`text-[10px] font-bold tabular-nums ${
+                      selected ? 'text-white/85' : 'text-abu-halus'
+                    }`}
+                  >
+                    {categoryCounts[id]}
+                  </span>
                 </button>
               );
             })}
-          </div>
+          </aside>
 
-          {/* Etalase kasir: foto besar dulu, lalu nama dan harga; empat per baris di layar lebar. */}
-          {filteredProducts.length === 0 ? (
-            <p className="meta py-8">
-              Tidak ada produk yang cocok.{' '}
-              <button
-                type="button"
-                className="link-action"
-                onClick={() => {
+          <div className="flex-1 w-full">
+            {filteredProducts.length === 0 ? (
+              <EmptyStateCard
+                variant="data"
+                title="Produk tidak tersedia"
+                description={`Tidak ada produk aktif yang cocok dengan "${searchQuery || activeCategory}".`}
+                actionLabel="Tampilkan Semua Produk"
+                onAction={() => {
                   setSearchQuery('');
                   setActiveCategory('Semua');
                 }}
-              >
-                Lihat semua produk
-              </button>
-            </p>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-3 sm:gap-4 mt-4">
-              {filteredProducts.map((product) => {
-                const inDraftQty = draftQtyMap.get(product.id) ?? 0;
-                const remainingStock = Math.max(0, (product.stock ?? 0) - inDraftQty);
-                const err = qtyErrors[product.id];
+              />
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {filteredProducts.map((product) => {
+                  const inDraftQty = draftQtyMap.get(product.id) ?? 0;
+                  const stockVal =
+                    typeof product.stock === 'number' ? product.stock : undefined;
+                  const outOfStock = stockVal !== undefined && stockVal <= 0;
+                  const maxReached =
+                    stockVal !== undefined && inDraftQty >= stockVal;
 
-                return (
-                  <div
-                    key={product.id}
-                    className={`product-card ${inDraftQty > 0 ? 'is-in-cart' : ''}`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openDetailModal(product)}
-                      aria-label={`Lihat detail ${product.name}`}
-                      className="product-photo press"
+                  return (
+                    <article
+                      key={product.id}
+                      className={`group bg-kartu rounded-2xl border p-3 flex flex-col justify-between gap-2.5 shadow-xs transition-all ${
+                        inDraftQty > 0
+                          ? 'border-cabai ring-2 ring-cabai/15'
+                          : 'border-kertas-border hover:border-cabai/40'
+                      }`}
                     >
-                      <img src={product.image} alt="" loading="lazy" />
-                    </button>
-
-                    <div className="flex flex-1 flex-col gap-2 p-3 sm:p-3.5">
                       <button
                         type="button"
-                        onClick={() => openDetailModal(product)}
-                        className="min-w-0 text-left"
-                        aria-label={`Lihat detail ${product.name}`}
+                        onClick={() => {
+                          setDetailProduct(product);
+                          setDetailQty(1);
+                        }}
+                        className="text-left space-y-2 cursor-pointer focus-visible:outline-2 focus-visible:outline-cabai rounded-xl"
                       >
-                        <span className="product-name line-clamp-2 block">
-                          {product.name}
-                        </span>
-                        <span className="meta meta-mono mt-1 block truncate">
-                          {product.unit} · {product.category}
-                        </span>
+                        <div className="relative aspect-square w-full rounded-xl bg-kertas overflow-hidden flex items-center justify-center">
+                          <img
+                            src={product.image}
+                            alt={product.name}
+                            loading="lazy"
+                            className={`w-full h-full object-contain p-2.5 group-hover:scale-105 transition-transform duration-200 ${
+                              outOfStock ? 'opacity-45 grayscale' : ''
+                            }`}
+                          />
+                          {product.isPopular && (
+                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-kunyit text-arang text-[9px] font-extrabold inline-flex items-center gap-0.5">
+                              <Flame className="w-2.5 h-2.5" strokeWidth={2.5} />
+                              Laris
+                            </span>
+                          )}
+                          {inDraftQty > 0 && (
+                            <span className="absolute top-1.5 right-1.5 min-w-[22px] h-[22px] px-1.5 rounded-full bg-cabai text-white text-[11px] font-extrabold inline-flex items-center justify-center tabular-nums">
+                              {inDraftQty}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-0.5">
+                          <h3 className="text-xs sm:text-sm font-bold text-arang line-clamp-2 leading-snug min-h-[2.25rem]">
+                            {product.name}
+                          </h3>
+                          <div className="flex items-center justify-between gap-1 text-[11px]">
+                            <span className="text-abu truncate">{product.unit}</span>
+                            {stockVal !== undefined && (
+                              <span
+                                className={`font-bold tabular-nums shrink-0 ${
+                                  outOfStock ? 'text-cabai' : 'text-daun'
+                                }`}
+                              >
+                                {outOfStock ? 'Habis' : `Stok ${stockVal}`}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       </button>
 
-                      <p className="product-price">{formatRp(product.price)}</p>
-                      <p
-                        className={`meta-mono text-xs font-semibold ${
-                          remainingStock === 0 ? 'text-cabai' : 'text-abu'
-                        }`}
-                      >
-                        {remainingStock === 0 ? 'Stok habis' : `Sisa ${remainingStock}`}
-                      </p>
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <span className="text-sm sm:text-base font-extrabold text-cabai tabular-nums">
+                          {formatRp(product.price)}
+                        </span>
 
-                      {inDraftQty === 0 ? (
-                        <button
-                          type="button"
-                          disabled={remainingStock === 0}
-                          onClick={() => handleQuickAdd(product, 1)}
-                          aria-label={`Tambah ${product.name} ke keranjang`}
-                          className="btn btn-outline press w-full min-h-[44px] mt-auto"
-                        >
-                          <Plus className="w-4 h-4" strokeWidth={2.25} aria-hidden="true" />
-                          {remainingStock === 0 ? 'Habis' : 'Tambah'}
-                        </button>
-                      ) : (
-                        <div className="mt-auto">
-                          <div className="stepper press w-full justify-between">
+                        {outOfStock ? (
+                          <span className="px-2 py-0.5 rounded-full bg-cabai-soft text-cabai text-[10px] font-bold">
+                            Habis
+                          </span>
+                        ) : inDraftQty === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickAdd(product, 1)}
+                            aria-label={`Tambah ${product.name}`}
+                            className="w-8 h-8 rounded-full bg-cabai hover:bg-cabai-dark text-white inline-flex items-center justify-center shadow-xs active:scale-95 transition-all shrink-0 cursor-pointer"
+                          >
+                            <Plus className="w-4 h-4" strokeWidth={2.5} />
+                          </button>
+                        ) : (
+                          <div className="inline-flex items-center gap-1 rounded-full bg-cabai-soft px-1 py-0.5">
                             <button
                               type="button"
                               onClick={() => handleStepQty(product.id, -1, inDraftQty)}
                               aria-label={`Kurangi ${product.name}`}
+                              className="w-6 h-6 rounded-full bg-kartu text-cabai inline-flex items-center justify-center cursor-pointer"
                             >
-                              <Minus className="w-4 h-4" strokeWidth={2.25} aria-hidden="true" />
+                              <Minus className="w-3 h-3" strokeWidth={2.5} />
                             </button>
-                            <input
-                              type="number"
-                              inputMode="numeric"
-                              min={1}
-                              aria-label={`Jumlah ${product.name}`}
-                              aria-invalid={Boolean(err)}
-                              aria-describedby={err ? `catalog-qty-error-${product.id}` : undefined}
-                              value={qtyInputs[product.id] ?? String(inDraftQty)}
-                              onChange={(e) =>
-                                handleQtyTextChange(product.id, e.target.value, product.stock ?? 0)
-                              }
-                              onBlur={() => commitQty(product.id, inDraftQty)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') e.currentTarget.blur();
-                              }}
-                            />
+                            <span className="text-xs font-extrabold text-cabai px-1 tabular-nums">
+                              {inDraftQty}
+                            </span>
                             <button
                               type="button"
-                              disabled={remainingStock === 0}
+                              disabled={maxReached}
                               onClick={() => handleStepQty(product.id, 1, inDraftQty)}
                               aria-label={`Tambah ${product.name}`}
-                              className="is-add"
+                              className="w-6 h-6 rounded-full bg-cabai text-white inline-flex items-center justify-center disabled:opacity-40 cursor-pointer"
                             >
-                              <Plus className="w-4 h-4" strokeWidth={2.25} aria-hidden="true" />
+                              <Plus className="w-3 h-3" strokeWidth={2.5} />
                             </button>
                           </div>
-                          {err && (
-                            <p
-                              id={`catalog-qty-error-${product.id}`}
-                              role="alert"
-                              className="mt-1 text-xs font-semibold text-cabai"
-                            >
-                              {err}
-                            </p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
 
-        {/* Keranjang — satu panel, baris-baris tipis, tanpa kartu bersarang. */}
+        {/* Right: Keranjang Belanja Sementara (D3) */}
         <section
           ref={cartPanelRef}
           aria-label="Keranjang belanja sementara"
-          className="panel p-4 lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20"
+          className="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20"
         >
-          <div className="rule-b pb-3 flex items-baseline justify-between gap-2">
-            <h2 className="section-title">Keranjang</h2>
-            <div className="flex items-baseline gap-3">
-              {draft.items.length > 0 && <StatusBadge status="belum_dibayar" />}
-              <span className="meta meta-mono">{totalItems} item</span>
-            </div>
-          </div>
-
           {draft.items.length === 0 ? (
-            <p className="meta py-8">
-              Belum ada barang. Pilih produk dari daftar di sebelah kiri.
-            </p>
+            <EmptyStateCard
+              variant="cart"
+              title="Keranjang masih kosong"
+              description="Yuk, mulai belanja dan tambahkan produk terlebih dahulu."
+              actionLabel="Mulai Belanja"
+              onAction={() => searchInputRef.current?.focus()}
+            />
           ) : (
-            <div className="ledger mt-1 max-h-[380px] overflow-y-auto" role="list">
-              {draft.items.map((item) => {
-                const err = qtyErrors[item.productId];
-                return (
-                  <div key={item.productId} role="listitem" className="ledger-row flex-wrap">
-                    <div className="thumb shrink-0" aria-hidden="true">
-                      {item.image ? <img src={item.image} alt="" /> : null}
-                    </div>
+            <div className="bg-kartu border border-kertas-border rounded-2xl p-5 shadow-xs space-y-4">
+              <div className="flex items-center justify-between gap-2 pb-3 border-b border-kertas-border">
+                <div className="flex items-center gap-2">
+                  <ShoppingCart className="w-5 h-5 text-cabai" strokeWidth={2} />
+                  <h2 className="text-base sm:text-lg font-extrabold text-arang">
+                    Keranjang
+                  </h2>
+                </div>
+                <StatusBadge status="belum_dibayar" />
+              </div>
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-start justify-between gap-2">
-                        <h3 className="min-w-0 truncate text-sm font-semibold text-arang">
-                          {item.name}
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            clearLocalQty(item.productId);
-                            onRemoveItem(item.productId);
-                          }}
-                          aria-label={`Hapus ${item.name} dari keranjang`}
-                          className="link-action press shrink-0 text-xs"
-                        >
-                          Hapus
-                        </button>
-                      </div>
+              <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+                {draft.items.map((item) => {
+                  const inputVal = qtyInputs[item.productId] ?? String(item.qty);
+                  const err = qtyErrors[item.productId];
+                  const stockLimit = productById.get(item.productId)?.stock;
+                  const maxReached =
+                    typeof stockLimit === 'number' && item.qty >= stockLimit;
 
-                      <p className="meta meta-mono">
-                        {formatRp(item.unitPrice)}
-                        {item.unit ? ` · ${item.unit}` : ''}
-                      </p>
-                      <p className="meta-mono text-xs text-abu">
-                        Stok tersedia {item.stock ?? 0}
-                      </p>
-
-                      <div className="mt-2 flex items-center justify-between gap-2">
-                        <div className="stepper press">
-                          <button
-                            type="button"
-                            onClick={() => handleStepQty(item.productId, -1, item.qty)}
-                            aria-label={`Kurangi jumlah ${item.name}`}
-                          >
-                            <Minus className="w-3.5 h-3.5" strokeWidth={2.25} aria-hidden="true" />
-                          </button>
-                          <input
-                            type="number"
-                            inputMode="numeric"
-                            min={1}
-                            aria-label={`Jumlah ${item.name}`}
-                            aria-invalid={Boolean(err)}
-                            aria-describedby={err ? `cart-qty-error-${item.productId}` : undefined}
-                            value={qtyInputs[item.productId] ?? String(item.qty)}
-                            onChange={(e) =>
-                              handleQtyTextChange(item.productId, e.target.value, item.stock ?? 0)
-                            }
-                            onBlur={() => commitQty(item.productId, item.qty)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') e.currentTarget.blur();
-                            }}
-                          />
-                          <button
-                            type="button"
-                            disabled={(item.stock ?? 0) <= item.qty}
-                            onClick={() => handleStepQty(item.productId, 1, item.qty)}
-                            aria-label={`Tambah jumlah ${item.name}`}
-                            className="is-add"
-                          >
-                            <Plus className="w-3.5 h-3.5" strokeWidth={2.25} aria-hidden="true" />
-                          </button>
+                  return (
+                    <div
+                      key={item.productId}
+                      className={`rounded-xl p-3 border transition-colors ${
+                        err
+                          ? 'bg-cabai-soft/40 border-cabai'
+                          : 'bg-kertas border-kertas-border'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-11 h-11 rounded-xl bg-kartu border border-kertas-border flex items-center justify-center shrink-0 overflow-hidden">
+                          {item.image ? (
+                            <img
+                              src={item.image}
+                              alt={item.name}
+                              className="w-full h-full object-contain p-1"
+                            />
+                          ) : (
+                            <Package className="w-4 h-4 text-abu-halus" />
+                          )}
                         </div>
 
-                        <span className="amount text-sm font-semibold text-arang">
-                          {formatRp(item.unitPrice * item.qty)}
-                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-bold text-arang text-sm leading-snug line-clamp-2">
+                              {item.name}
+                            </h3>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQtyErrors((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[item.productId];
+                                  return copy;
+                                });
+                                onRemoveItem(item.productId);
+                              }}
+                              aria-label={`Hapus ${item.name}`}
+                              className="p-1 rounded-lg text-abu-halus hover:text-cabai hover:bg-cabai-soft transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-4 h-4" strokeWidth={2} />
+                            </button>
+                          </div>
+
+                          <p className="text-xs text-abu tabular-nums">
+                            {formatRp(item.unitPrice)}
+                            {typeof stockLimit === 'number' ? ` · Stok ${stockLimit}` : ''}
+                          </p>
+
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleStepQty(item.productId, -1, item.qty)
+                                }
+                                aria-label={`Kurangi jumlah ${item.name}`}
+                                className="w-7 h-7 rounded-lg bg-kartu border border-kertas-border text-arang inline-flex items-center justify-center hover:bg-kertas-hangat cursor-pointer"
+                              >
+                                <Minus className="w-3.5 h-3.5" strokeWidth={2.25} />
+                              </button>
+
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                aria-label={`Jumlah ${item.name}`}
+                                value={inputVal}
+                                onChange={(e) =>
+                                  handleQtyTextChange(item.productId, e.target.value)
+                                }
+                                className={`w-11 h-7 text-center rounded-lg bg-kartu border font-bold text-xs tabular-nums focus:outline-none ${
+                                  err
+                                    ? 'border-cabai text-cabai'
+                                    : 'border-kertas-border text-arang focus:border-cabai'
+                                }`}
+                              />
+
+                              <button
+                                type="button"
+                                disabled={maxReached}
+                                onClick={() =>
+                                  handleStepQty(item.productId, 1, item.qty)
+                                }
+                                aria-label={`Tambah jumlah ${item.name}`}
+                                className="w-7 h-7 rounded-lg bg-cabai text-white inline-flex items-center justify-center hover:bg-cabai-dark disabled:opacity-40 cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" strokeWidth={2.25} />
+                              </button>
+                            </div>
+
+                            <span className="font-extrabold text-sm text-arang tabular-nums">
+                              {formatRp(item.unitPrice * item.qty)}
+                            </span>
+                          </div>
+                        </div>
                       </div>
 
                       {err && (
-                        <p
-                          id={`cart-qty-error-${item.productId}`}
-                          role="alert"
-                          className="mt-1 text-xs font-semibold text-cabai"
-                        >
-                          {err}
+                        <p className="mt-2 text-xs font-semibold text-cabai flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{err}</span>
                         </p>
                       )}
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+
+              <div className="pt-3 border-t border-dashed border-kertas-border space-y-3.5">
+                <div className="flex items-baseline justify-between gap-4">
+                  <span className="text-sm font-bold text-abu">
+                    Total ({totalItems} item)
+                  </span>
+                  <span className="text-2xl sm:text-3xl font-extrabold text-arang tabular-nums">
+                    {formatRp(totalAmount)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowCancelDialog(true)}
+                    className="min-h-[44px] px-3 rounded-xl bg-kartu border border-cabai text-cabai font-bold text-sm hover:bg-cabai-soft/50 transition-colors cursor-pointer"
+                  >
+                    Batalkan
+                  </button>
+                  <button
+                    type="button"
+                    disabled={hasInvalidQty}
+                    onClick={onProceedToPay}
+                    className="min-h-[44px] px-3 rounded-xl bg-cabai hover:bg-cabai-dark text-white font-bold text-sm inline-flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-40 cursor-pointer"
+                  >
+                    <span>Lanjutkan</span>
+                    <ArrowRight className="w-4 h-4" strokeWidth={2.25} />
+                  </button>
+                </div>
+              </div>
             </div>
           )}
-
-          <div className="rule-dashed pt-4 mt-4">
-            <div className="flex items-baseline justify-between gap-3">
-              <span className="text-sm font-semibold text-abu">Total</span>
-              <span className="figure-sm">{formatRp(totalAmount)}</span>
-            </div>
-
-            <div className="flex gap-2 mt-4">
-              <button
-                type="button"
-                disabled={draft.items.length === 0}
-                onClick={() => setShowCancelDialog(true)}
-                className="btn btn-quiet press flex-1"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={draft.items.length === 0 || hasInvalidQty}
-                onClick={onProceedToPay}
-                className="btn btn-solid press flex-1"
-              >
-                Bayar tunai
-              </button>
-            </div>
-          </div>
         </section>
       </div>
 
-      {/* Bar checkout mobile — kertas tipis, bukan lempengan warna. */}
+      {/* Floating Bottom Bar on Mobile/Tablet */}
       {draft.items.length > 0 && (
-        <div className="panel lg:hidden fixed bottom-[70px] inset-x-3 z-20 px-3 py-2 flex items-center justify-between gap-3">
+        <div className="lg:hidden fixed bottom-[70px] inset-x-3 z-20 bg-kartu border border-kertas-border rounded-2xl px-4 py-2.5 shadow-lg flex items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => cartPanelRef.current?.scrollIntoView()}
-            className="text-left min-w-0"
-            aria-label={`Lihat keranjang, ${totalItems} item, total ${formatRp(totalAmount)}`}
+            onClick={() =>
+              cartPanelRef.current?.scrollIntoView({ behavior: 'smooth' })
+            }
+            className="flex items-center gap-3 min-w-0 cursor-pointer"
           >
-            <span className="meta meta-mono block">{totalItems} item</span>
-            <span className="amount text-base font-semibold text-arang">
-              {formatRp(totalAmount)}
-            </span>
+            <div className="relative w-10 h-10 rounded-xl bg-cabai-soft text-cabai inline-flex items-center justify-center shrink-0">
+              <ShoppingCart className="w-5 h-5" strokeWidth={2} />
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-cabai text-white text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                {totalItems}
+              </span>
+            </div>
+            <div className="text-left">
+              <div className="text-[11px] font-semibold text-abu">Total Belanja</div>
+              <div className="text-base font-extrabold text-arang tabular-nums">
+                {formatRp(totalAmount)}
+              </div>
+            </div>
           </button>
+
           <button
             type="button"
             disabled={hasInvalidQty}
             onClick={onProceedToPay}
-            className="btn btn-outline press shrink-0"
+            className="min-h-[42px] px-4 rounded-xl bg-cabai hover:bg-cabai-dark text-white font-bold text-sm inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer shrink-0"
           >
-            Bayar
+            <span>Lanjutkan</span>
+            <ArrowRight className="w-4 h-4" strokeWidth={2.5} />
           </button>
         </div>
       )}
 
-      {/* Detail produk */}
+      {/* Detail Produk Modal */}
       {detailProduct && (
         <div
-          className="sheet-backdrop no-print"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-arang/55 backdrop-blur-[1px]"
           role="presentation"
           onClick={() => setDetailProduct(null)}
         >
@@ -573,97 +622,95 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
             aria-modal="true"
             aria-labelledby="detail-product-title"
             onClick={(e) => e.stopPropagation()}
-            className="sheet sheet-enter p-5 sm:max-w-lg"
+            className="w-full max-w-md bg-kartu border border-kertas-border rounded-2xl overflow-hidden shadow-xl"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="meta meta-mono">
-                  {detailProduct.code} · {detailProduct.category} · {detailProduct.unit}
-                </p>
-                <h2 id="detail-product-title" className="section-title text-lg mt-0.5">
-                  {detailProduct.name}
-                </h2>
-              </div>
+            <div className="relative aspect-[4/3] bg-kertas flex items-center justify-center border-b border-kertas-border">
+              <img
+                src={detailProduct.image}
+                alt={detailProduct.name}
+                className="w-full h-full object-contain p-5"
+              />
               <button
                 type="button"
                 onClick={() => setDetailProduct(null)}
                 aria-label="Tutup detail produk"
-                className="btn btn-quiet press h-10 w-10 px-0 shrink-0"
+                className="absolute top-3 right-3 w-9 h-9 rounded-full bg-kartu border border-kertas-border text-arang inline-flex items-center justify-center hover:bg-kertas-hangat cursor-pointer"
               >
-                <X className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="sheet-photo mt-4">
-              <img src={detailProduct.image} alt="" />
-            </div>
-
-            <div className="rule-b pb-4 mt-4">
-              <p className="figure">{formatRp(detailProduct.price)}</p>
-              <p className="meta mt-2">
-                Stok tersisa{' '}
-                {Math.max(
-                  0,
-                  (detailProduct.stock ?? 0) - (draftQtyMap.get(detailProduct.id) ?? 0)
-                )}
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 mt-4">
-              <span className="text-sm font-semibold text-abu">Jumlah beli</span>
-              <div className="stepper press">
-                <button
-                  type="button"
-                  onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
-                  aria-label="Kurangi jumlah beli"
-                >
-                  <Minus className="w-3.5 h-3.5" strokeWidth={2.25} aria-hidden="true" />
-                </button>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  aria-label="Jumlah beli"
-                  value={detailQty}
-                  readOnly
-                />
-                <button
-                  type="button"
-                  disabled={
-                    detailQty >=
-                    (detailProduct.stock ?? 0) - (draftQtyMap.get(detailProduct.id) ?? 0)
-                  }
-                  onClick={() => setDetailQty((q) => q + 1)}
-                  aria-label="Tambah jumlah beli"
-                  className="is-add"
-                >
-                  <Plus className="w-3.5 h-3.5" strokeWidth={2.25} aria-hidden="true" />
-                </button>
+            <div className="p-5 space-y-4">
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-abu">
+                  {detailProduct.code} · {detailProduct.category} · {detailProduct.unit}
+                  {typeof detailProduct.stock === 'number'
+                    ? ` · Stok ${detailProduct.stock}`
+                    : ''}
+                </div>
+                <h3 id="detail-product-title" className="text-xl font-extrabold text-arang">
+                  {detailProduct.name}
+                </h3>
+                <p className="text-2xl font-extrabold text-cabai tabular-nums pt-1">
+                  {formatRp(detailProduct.price)}
+                </p>
               </div>
-            </div>
 
-            <button
-              type="button"
-              disabled={
-                detailQty >
-                (detailProduct.stock ?? 0) - (draftQtyMap.get(detailProduct.id) ?? 0)
-              }
-              onClick={() => {
-                handleQuickAdd(detailProduct, detailQty);
-                setDetailProduct(null);
-              }}
-              className="btn btn-solid btn-lg press w-full mt-5"
-            >
-              Tambah ke keranjang ({formatRp(detailProduct.price * detailQty)})
-            </button>
+              <div className="flex items-center justify-between gap-3 rounded-xl bg-kertas border border-kertas-border p-3">
+                <span className="text-sm font-bold text-arang">Jumlah Beli</span>
+                <div className="inline-flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDetailQty((q) => Math.max(1, q - 1))}
+                    className="w-9 h-9 rounded-lg bg-kartu border border-kertas-border text-arang inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Minus className="w-4 h-4" />
+                  </button>
+                  <span className="w-8 text-center font-extrabold text-base tabular-nums">
+                    {detailQty}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDetailQty((q) => {
+                        const maxAllowed =
+                          typeof detailProduct.stock === 'number'
+                            ? Math.max(1, detailProduct.stock - (draftQtyMap.get(detailProduct.id) ?? 0))
+                            : 999;
+                        return Math.min(maxAllowed, q + 1);
+                      })
+                    }
+                    className="w-9 h-9 rounded-lg bg-cabai text-white inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={
+                  typeof detailProduct.stock === 'number' &&
+                  (draftQtyMap.get(detailProduct.id) ?? 0) + detailQty > detailProduct.stock
+                }
+                onClick={() => {
+                  handleQuickAdd(detailProduct, detailQty);
+                  setDetailProduct(null);
+                }}
+                className="w-full min-h-[48px] px-4 rounded-xl bg-cabai hover:bg-cabai-dark text-white font-bold text-base inline-flex items-center justify-center gap-2 shadow-xs disabled:opacity-40 cursor-pointer"
+              >
+                <Plus className="w-5 h-5" strokeWidth={2.25} />
+                Tambah ke Keranjang ({formatRp(detailProduct.price * detailQty)})
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Konfirmasi pembatalan transaksi */}
+      {/* Modal Konfirmasi Pembatalan Transaksi */}
       {showCancelDialog && (
         <div
-          className="sheet-backdrop no-print"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-arang/50 backdrop-blur-[1px]"
           role="presentation"
           onClick={() => setShowCancelDialog(false)}
         >
@@ -671,31 +718,32 @@ export const TransaksiPage: React.FC<TransaksiPageProps> = ({
             role="alertdialog"
             aria-modal="true"
             aria-labelledby="cancel-tx-title"
-            aria-describedby="cancel-tx-desc"
             onClick={(e) => e.stopPropagation()}
-            className="sheet sheet-enter p-5"
+            className="w-full max-w-md bg-kartu border border-kertas-border rounded-2xl p-6 shadow-xl space-y-4"
           >
-            <h2 id="cancel-tx-title" className="section-title text-lg">
-              Batalkan transaksi?
-            </h2>
-            <p id="cancel-tx-desc" className="meta mt-2">
-              Daftar belanja sementara akan dikosongkan dan tidak dicatat ke rekap barang
-              keluar maupun uang masuk.
-            </p>
-            <div className="flex justify-end gap-2 mt-5">
+            <div className="space-y-1.5">
+              <h3 id="cancel-tx-title" className="text-xl font-bold text-arang">
+                Batalkan Transaksi?
+              </h3>
+              <p className="text-sm text-abu">
+                Daftar belanja sementara akan dikosongkan dan tidak dicatat ke rekap barang
+                keluar maupun uang masuk.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setShowCancelDialog(false)}
-                className="btn btn-quiet press"
+                className="min-h-[44px] px-4 rounded-xl bg-kertas-hangat text-arang font-semibold text-sm hover:bg-kertas-border cursor-pointer"
               >
-                Lanjut belanja
+                Lanjut Belanja
               </button>
               <button
                 type="button"
                 onClick={handleConfirmCancel}
-                className="btn btn-solid press"
+                className="min-h-[44px] px-4 rounded-xl bg-cabai hover:bg-cabai-dark text-white font-bold text-sm cursor-pointer"
               >
-                Ya, batalkan
+                Ya, Batalkan
               </button>
             </div>
           </div>
